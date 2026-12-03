@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/magnusrodseth/skatteetaten-cli/main
 
 - Installs to `~/.local/bin` (override with `SKT_INSTALL_DIR`).
 - Pin a version with `SKT_VERSION=v0.1.0`.
-- macOS and Linux only.
+- macOS, and Linux with glibc 2.31 or newer.
 
 Or from crates.io / source (needs a Rust toolchain and a C compiler for the TLS library):
 
