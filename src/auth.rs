@@ -101,6 +101,7 @@ async fn capture_session(browser: &mut chromiumoxide::browser::Browser) -> Resul
     // with whatever cookies the browser currently holds.
     let verifier = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
+        .tls_certs_only(crate::client::bundled_roots().map_err(SktError::Http)?)
         .build()
         .map_err(SktError::Http)?;
 

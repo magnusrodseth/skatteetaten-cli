@@ -5,7 +5,7 @@
 //! per call, no retry/polling loops. Authentication is the first-party session
 //! cookie captured by `skt login`, replayed in a `Cookie:` header.
 
-use reqwest::blocking::{Client, RequestBuilder, Response};
+use reqwest::blocking::{Client, ClientBuilder, RequestBuilder, Response};
 use reqwest::header::{ACCEPT, COOKIE, RETRY_AFTER, USER_AGENT};
 
 use crate::error::{classify_status, Result};
@@ -65,10 +65,23 @@ fn user_agent() -> String {
 
 /// Build a bare blocking HTTP client with our identifying User-Agent.
 pub fn http_agent() -> Result<Client> {
+    Ok(http_agent_builder()?.build()?)
+}
+
+fn http_agent_builder() -> Result<ClientBuilder> {
     Ok(Client::builder()
         .user_agent(user_agent())
         .timeout(std::time::Duration::from_secs(60))
-        .build()?)
+        .tls_certs_only(bundled_roots()?))
+}
+
+/// The bundled Mozilla roots. Every HTTP client trusts only these, not the OS
+/// store, so a root installed by a TLS inspection proxy is not accepted.
+pub fn bundled_roots() -> reqwest::Result<Vec<reqwest::Certificate>> {
+    webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .map(|der| reqwest::Certificate::from_der(der))
+        .collect()
 }
 
 /// Authenticated read-only API client.
@@ -230,5 +243,83 @@ mod tests {
     fn user_agent_defaults_to_honest_identifier() {
         std::env::remove_var("SKT_USER_AGENT");
         assert!(user_agent().starts_with("skatteetaten-cli/"));
+    }
+
+    const X25519MLKEM768: u16 = 0x11ec;
+
+    fn u16_at(bytes: &[u8], at: usize) -> u16 {
+        u16::from_be_bytes([bytes[at], bytes[at + 1]])
+    }
+
+    /// Returns (supported_groups, key_share groups) from a TLS ClientHello record.
+    fn client_hello_groups(record: &[u8]) -> (Vec<u16>, Vec<u16>) {
+        assert_eq!(record[0], 0x16, "not a handshake record");
+        let hello = &record[5..];
+        assert_eq!(hello[0], 0x01, "not a ClientHello");
+        let mut at = 4 + 2 + 32;
+        at += 1 + hello[at] as usize;
+        at += 2 + u16_at(hello, at) as usize;
+        at += 1 + hello[at] as usize;
+        let end = at + 2 + u16_at(hello, at) as usize;
+        at += 2;
+        let (mut groups, mut shares) = (Vec::new(), Vec::new());
+        while at < end {
+            let (kind, len) = (u16_at(hello, at), u16_at(hello, at + 2) as usize);
+            let body = &hello[at + 4..at + 4 + len];
+            match kind {
+                0x000a => groups = body[2..].chunks(2).map(|g| u16_at(g, 0)).collect(),
+                0x0033 => {
+                    let mut i = 2;
+                    while i < body.len() {
+                        shares.push(u16_at(body, i));
+                        i += 4 + u16_at(body, i + 2) as usize;
+                    }
+                }
+                _ => {}
+            }
+            at += 4 + len;
+        }
+        (groups, shares)
+    }
+
+    #[test]
+    fn client_offers_hybrid_post_quantum_key_exchange_first() {
+        use std::io::Read;
+        use std::net::TcpListener;
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "https://127.0.0.1:{}/",
+            listener.local_addr().unwrap().port()
+        );
+        listener.set_nonblocking(true).unwrap();
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                    Err(e) => panic!("no TLS connection reached the listener: {e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut record = vec![0u8; 5];
+            stream.read_exact(&mut record).unwrap();
+            let len = u16_at(&record, 3) as usize;
+            record.resize(5 + len, 0);
+            stream.read_exact(&mut record[5..]).unwrap();
+            record
+        });
+        // The listener closes without answering, so the request itself fails.
+        let client = http_agent_builder().unwrap().no_proxy().build().unwrap();
+        let _ = client.get(url).send();
+        let (groups, shares) = client_hello_groups(&server.join().unwrap());
+        assert_eq!(groups.first(), Some(&X25519MLKEM768), "groups: {groups:x?}");
+        assert_eq!(shares.first(), Some(&X25519MLKEM768), "shares: {shares:x?}");
     }
 }

@@ -20,7 +20,14 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+# TLS: reqwest's `rustls` feature uses the aws-lc-rs provider, which can offer the
+# hybrid post-quantum X25519MLKEM768 key exchange (`ring` cannot). reqwest turns
+# off rustls's default features, so `prefer-post-quantum` is enabled here to send
+# it first. Certificates are checked against the bundled Mozilla roots, not the
+# OS store. CI fails if `ring` enters the dependency tree.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
+rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"] }
+webpki-root-certs = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
