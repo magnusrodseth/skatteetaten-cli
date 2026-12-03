@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/magnusrodseth/skatteetaten-cli/main
 - Pin a version with `SKT_VERSION=v0.1.0`.
 - macOS and Linux only.
 
-Or from crates.io / source:
+Or from crates.io / source (needs a Rust toolchain and a C compiler for the TLS library):
 
 ```bash
 cargo install skatteetaten-cli   # from crates.io
@@ -136,7 +136,7 @@ match what your bank actually reports.
 ## Development
 
 ```bash
-cargo test          # unit tests (pure logic: cookie assembly, tekstliste join, parsing, errors)
+cargo test          # unit tests (cookie assembly, tekstliste join, parsing, errors, TLS ClientHello)
 cargo clippy        # lints
 ```
 
